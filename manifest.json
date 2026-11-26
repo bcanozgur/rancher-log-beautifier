@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Rancher Log Beautifier",
+  "version": "1.0.0",
+  "description": "Rancher \"View Logs\" panelindeki JSON / logfmt / düz metin logları okunaklı hale getirir.",
+  "permissions": [
+    "storage"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/dashboard/*",
+        "http://*/dashboard/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

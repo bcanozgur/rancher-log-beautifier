@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- Rancher log panelinin DOM yapısını taklit eden test sayfası.
+     Çalıştırma: cd test && python3 -m http.server 8765  →  http://localhost:8765/dashboard/
+     (eklenti yüklüyse otomatik devreye girer) -->
+<html><head><meta charset="utf-8"><title>Rancher log pane mock</title>
+<style>
+  :root { --logs-bg:#141419; --logs-text:#fff; --primary:#3d98d3; --primary-text:#fff; --input-bg:#1b1c21; --input-text:#fff; --border:#444; --logs-highlight:#141419; --logs-highlight-bg:#f2c14e; }
+  body { margin:0; background:#1b1c21; color:#fff; font-family: Arial, sans-serif; }
+  .window { position:fixed; left:0; right:0; bottom:0; height:520px; display:flex; flex-direction:column; }
+  .wm-button-bar { display:flex; align-items:center; gap:5px; padding:6px; background:#141419; border-top:1px solid #333; }
+  .wm-seperator { flex:1; }
+  .btn { height:30px; border:0; border-radius:4px; background:#3d98d3; color:#fff; padding:0 12px; }
+  .logs-container { flex:1; overflow:auto; padding:5px; background:var(--logs-bg); font-family:Menlo,Consolas,monospace; color:var(--logs-text); font-size:12px; }
+  .virtual-list { overflow-y:auto; height:100%; }
+  .line { font-family:Menlo,Consolas,monospace; color:var(--logs-text); display:flex; }
+  .time { white-space:nowrap; display:none; width:0; padding-right:15px; user-select:none; }
+  .msg { white-space:pre; }
+  .msg .highlight { color:var(--logs-highlight); background-color:var(--logs-highlight-bg); }
+  .logs-container.wrap-lines .msg { white-space:pre-wrap; }
+  .logs-container.show-times .time { display:initial; width:auto; }
+  input[type=search] { height:30px; background:#1b1c21; color:#fff; border:1px solid #444; }
+</style></head>
+<body class="theme-dark">
+<div class="window">
+  <div class="title"><div class="wm-button-bar">
+    <select><option>Container: order-service</option></select>
+    <div class="log-action"><button class="btn" id="follow" disabled>Follow</button> <button class="btn" id="clear">Clear</button> <button class="btn">Download</button></div>
+    <div class="wm-seperator"></div>
+    <div class="log-action"><label><input type="checkbox"> Use Previous Container</label></div>
+    <div class="log-action"><input id="search" class="input-sm" type="search" placeholder="Filter"></div>
+    <div class="status log-action"><span style="color:#5d995d">Connected</span></div>
+  </div></div>
+  <div class="body"><div id="lc" class="logs-container open show-times wrap-lines">
+    <div class="virtual-list" id="vl"><div role="group" id="grp"></div></div>
+  </div></div>
+</div>
+<script>
+const now = Date.now();
+const iso = o => new Date(now - 60000 + o * 137).toISOString();
+const base = (o, i) => ({"@timestamp": iso(o), "@version":"1", "level":"INFO", "thread_name":"org.springframework.kafka.KafkaListenerEndpointContainer#0-0-C-1", "logger_name":"c.e.o.kafka.StateChangeKafkaListener", "level_value":20000, "kafkaTopic":"orders-dev.order-service.state-change.v1", "kafkaPartition":"0", "kafkaOffset": String(6958 + i), "message":"State change processed", "event":"kafka.state_change_processed", "event_id": crypto.randomUUID(), "org_id":"11111111-2222-4333-8444-555555555555", "external_rule_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "change_count":3, "outcome":"applied"});
+const samples = [];
+for (let i = 0; i < 6; i++) samples.push(JSON.stringify(base(i, i)));
+samples.push(JSON.stringify({...base(7, 7), level:"WARN", logger_name:"c.e.o.rule.RuleEvaluator", message:"Rule evaluation slow", duration_ms: 1834, big_id: 0}).replace('"big_id":0', '"big_id":9007199254740993123'));
+samples.push(JSON.stringify({...base(8, 8), level:"ERROR", logger_name:"c.e.o.kafka.StateChangeKafkaListener", message:"Failed to process state change", stack_trace:"java.lang.IllegalStateException: Rule aaaaaaaa not found\n\tat c.e.o.rule.RuleRepository.getOrThrow(RuleRepository.java:88)\n\tat c.e.o.kafka.StateChangeKafkaListener.onMessage(StateChangeKafkaListener.java:54)\n\tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)\n\tat org.springframework.messaging.handler.invocation.InvocableHandlerMethod.doInvoke(InvocableHandlerMethod.java:169)\n\tat org.springframework.kafka.listener.adapter.HandlerAdapter.invoke(HandlerAdapter.java:56)\n\tat org.springframework.kafka.listener.KafkaMessageListenerContainer.doInvokeOnMessage(KafkaMessageListenerContainer.java:2800)\n\tat org.springframework.kafka.listener.KafkaMessageListenerContainer.invokeOnMessage(KafkaMessageListenerContainer.java:2760)\n\tat java.base/java.lang.Thread.run(Thread.java:1583)\nCaused by: java.util.NoSuchElementException: No value present\n\tat java.base/java.util.Optional.orElseThrow(Optional.java:377)\n\t... 12 common frames omitted"}));
+samples.push(JSON.stringify({...base(9, 9), level:"DEBUG", logger_name:"o.a.k.clients.consumer.internals.ConsumerCoordinator", message:"Committing offsets", offsets:{"partition-0": 6967}}));
+samples.push('2026-11-26T10:55:03.120+03:00  INFO 1 --- [           main] c.e.o.OrderServiceApplication         : Started OrderServiceApplication in 6.42 seconds');
+samples.push('time="2026-11-26T07:55:04Z" level=warning msg="sidecar config reloaded" component=envoy-proxy retries=2');
+samples.push('\tat com.example.Foo.bar(Foo.java:12)'.replace('\\t',''));
+for (let i = 10; i < 16; i++) samples.push(JSON.stringify(base(i, i)));
+
+let lines = [], id = 1;
+const lc = document.getElementById('lc'), vl = document.getElementById('vl'), grp = document.getElementById('grp'), search = document.getElementById('search');
+const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmt = t => new Date(t).toLocaleString('en-US', {weekday:'short', month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit'});
+function msgHtml(raw) {
+  const q = search.value;
+  if (!q) return esc(raw);
+  const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  return raw.split(re).map(esc).reduce((acc, part, i, arr) => acc + part + (i < arr.length - 1 ? '<span class="highlight">' + esc(raw.match(re)[i]) + '</span>' : ''), '');
+}
+function renderAll() {  // Rancher'daki gibi: filtreleme değişince .msg innerHTML yeniden yazılır
+  const q = search.value.toLowerCase();
+  const filtered = lines.filter(l => !q || l.raw.toLowerCase().includes(q));
+  const existing = new Map([...grp.children].map(c => [c.dataset.id, c]));
+  grp.replaceChildren(...filtered.map(l => {
+    let item = existing.get(String(l.id));
+    if (!item) {
+      item = document.createElement('div'); item.setAttribute('role', 'listitem'); item.dataset.id = l.id;
+      item.innerHTML = '<div class="line"><span class="time"></span><span class="msg"></span></div>';
+      item.querySelector('.time').textContent = fmt(l.time);
+    }
+    const m = msgHtml(l.raw);
+    const msg = item.querySelector('.msg');
+    if (item.__html !== m) { msg.innerHTML = m; item.__html = m; }
+    return item;
+  }));
+  vl.scrollTop = vl.scrollHeight;  // follow
+}
+let k = 0;
+function push(n) { for (let i = 0; i < n; i++) { const raw = samples[k++ % samples.length]; lines.push({ id: id++, time: Date.now(), raw }); } renderAll(); }
+search.addEventListener('input', renderAll);
+document.getElementById('clear').onclick = () => { lines = []; renderAll(); };
+push(samples.length);
+if (!location.search.includes('static')) setInterval(() => push(1), 1500);
+</script>
+</body></html>
