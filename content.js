@@ -1,12 +1,33 @@
-/* Rancher Log Beautifier — content script
+/* Rancher Log Beautifier — sayfa (MAIN world) script'i
  * Rancher (v2.6+) log paneli: .logs-container … .line > span.time + span.msg
- * .msg içeriğini Vue innerHTML ile yazar; biz sadece o span'in içini değiştiriyoruz.
- * Vue içeriği tekrar yazarsa MutationObserver yakalar ve yeniden işleriz.
+ *
+ * Neden MAIN world + innerHTML kancası:
+ * Rancher'ın virtual list'i (vue3-virtual-scroll-list) görünür aralık her kaydığında satır DOM'larını
+ * yeniden oluşturur ve yüksekliği o anda SENKRON ölçer (onUpdated). Bu ölçüm herhangi bir
+ * MutationObserver'dan önce olur; ResizeObserver ise eski (atılmış) elemanı izlemeye devam eder.
+ * Satırı sonradan güzelleştirmek, listenin yanlış yükseklik tutmasına -> kaymaya, flicker'a ve boş/siyah
+ * panele yol açıyordu. Bu yüzden Rancher .msg'ye innerHTML yazdığı ANDA (senkron) satırı işliyoruz;
+ * liste ölçtüğünde satır zaten nihai halinde oluyor. MutationObserver sadece yedek olarak duruyor.
+ * Ayarlar bridge.js (izole dünya) üzerinden chrome.storage'da tutulur.
  */
 (() => {
   'use strict';
   if (window.__rlbLoaded) return;
   window.__rlbLoaded = true;
+
+  const innerDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+  let onMsgWritten = null;
+  if (innerDesc && innerDesc.set) {
+    Object.defineProperty(Element.prototype, 'innerHTML', {
+      configurable: true,
+      enumerable: innerDesc.enumerable,
+      get: innerDesc.get,
+      set(v) {
+        innerDesc.set.call(this, v);
+        if (onMsgWritten && this.classList && this.classList.contains('msg')) onMsgWritten(this);
+      },
+    });
+  }
 
   const MSG_SELECTOR = '.logs-container .line > .msg';
   const DEFAULTS = { enabled: true, showFields: true, minLevel: 'all', hiddenKeys: [] };
@@ -16,6 +37,7 @@
   const originals = new WeakMap();      // .msg element -> Rancher'ın orijinal innerHTML'i
   const parseCache = new Map();         // ham metin -> parse sonucu
   const expanded = new Set();           // açık JSON / stack trace anahtarları
+  const renderCache = new Map();        // orijinal HTML -> render edilmiş kök (klonlanarak kullanılır)
   const html = document.documentElement;
 
   // ---------- yardımcılar ----------
@@ -252,12 +274,10 @@
     if (visible.length) {
       const fl = h('div', 'rlb-fields');
       for (const [k, v] of visible) {
-        const f = h('span', 'rlb-field');
+        const f = h('span', 'rlb-field rlb-' + valueType(v));
         f.dataset.key = k;
-        f.title = k + '\nAlt+Tık: bu alanı gizle · ⌘/Ctrl+Tık: bu değere göre filtrele';
-        f.appendChild(h('span', 'rlb-k', k));
-        f.appendChild(h('span', 'rlb-eq', '='));
-        f.appendChild(h('span', 'rlb-v rlb-' + valueType(v), valueText(v)));
+        f.appendChild(h('span', 'rlb-k', k + '='));
+        f.appendChild(document.createTextNode(valueText(v)));
         fl.appendChild(f);
       }
       root.appendChild(fl);
@@ -366,85 +386,91 @@
   }
 
   // ---------- işleme ----------
+  // Okunaklı görünüm .msg'nin İÇİNE değil, yanına (kardeş eleman olarak) eklenir ve .msg CSS ile gizlenir.
+  // Neden: Vue satırı yeniden render ettiğinde v-clean-html .msg içeriğini ham haline geri yazar ve
+  // virtual list (onUpdated) yüksekliği o anda SENKRON ölçer. İçerik .msg'nin içinde olsaydı ham yükseklik
+  // kaydedilir, biz tekrar güzelleştirince ResizeObserver tetiklenmez (son gözlem zaten güzel hali) ve
+  // virtual list yanlış yükseklikle kalırdı -> satırlar kayar, panelde boş/siyah alan görünür.
+  // Kardeş eleman Vue tarafından hiç dokunulmadığı için satır yüksekliği hep doğru ölçülür.
+  const rootOf = el => {
+    const line = el.parentElement;
+    if (!line) return null;
+    for (let n = el.nextElementSibling; n; n = n.nextElementSibling) if (n.classList.contains('rlb-root')) return n;
+    return null;
+  };
   function isOurs(el) {
-    return el.childNodes.length === 1 && el.firstChild.classList && el.firstChild.classList.contains('rlb-root');
+    const r = rootOf(el);
+    return !!r && r.__rlbOrig === el.innerHTML;
   }
   function processMsg(el, force) {
     if (!el.isConnected) return;
-    if (isOurs(el)) {
-      if (!force) return;
-      el.innerHTML = originals.get(el) || '';
-    }
+    const line = el.parentElement;
+    if (!line) return;
     const original = el.innerHTML;
+    const existing = rootOf(el);
+    if (existing && !force && existing.__rlbOrig === original) return;
     const text = el.textContent;
     const p = parseLine(text);
-    if (!p) return;
-    const terms = [...new Set([...el.querySelectorAll('.highlight')].map(n => n.textContent.toLowerCase()).filter(Boolean))];
-    originals.set(el, original);
-    el.replaceChildren(render(p, text, original, terms));
-    el.__rlbText = text;
+    if (!p) { if (existing) existing.remove(); unmarkLine(line); return; }
+    // Rancher görünür aralık her kaydığında satırları yeniden oluşturur; aynı satırı baştan kurmak yerine klonla
+    let root;
+    const cached = force ? null : renderCache.get(original);
+    if (cached) root = cached.cloneNode(true);
+    else {
+      const terms = [...new Set([...el.querySelectorAll('.highlight')].map(n => n.textContent.toLowerCase()).filter(Boolean))];
+      root = render(p, text, original, terms);
+      renderCache.set(original, root.cloneNode(true));
+      if (renderCache.size > 1500) renderCache.delete(renderCache.keys().next().value);
+    }
+    root.__rlbOrig = original;
+    root.__rlbText = text;
+    if (existing) existing.replaceWith(root); else line.appendChild(root);
+    line.setAttribute('data-rlb', p.kind === 'plain' ? (p.sub || 'plain') : 'struct');
+    if (p.level) line.setAttribute('data-rlb-lv', p.level); else line.removeAttribute('data-rlb-lv');
+    line.toggleAttribute('data-rlb-time', !!p.time);
+  }
+  function unmarkLine(line) {
+    line.removeAttribute('data-rlb'); line.removeAttribute('data-rlb-lv'); line.removeAttribute('data-rlb-time');
   }
   function restoreAll() {
-    for (const el of document.querySelectorAll(MSG_SELECTOR)) {
-      if (isOurs(el) && originals.has(el)) el.innerHTML = originals.get(el);
+    for (const r of document.querySelectorAll('.logs-container .line > .rlb-root')) {
+      const line = r.parentElement;
+      r.remove();
+      unmarkLine(line);
     }
   }
   function rerenderAll() {
+    renderCache.clear();
     for (const el of document.querySelectorAll(MSG_SELECTOR)) {
-      if (isOurs(el)) processMsg(el, true);
+      if (rootOf(el)) processMsg(el, true);
     }
   }
 
-  // ---------- kuyruk + scroll takibi ----------
+  // ---------- işleme kuyruğu ----------
+  // Satırlar MutationObserver callback'inde (microtask) SENKRON işlenir: Vue satırı DOM'a koyduktan
+  // hemen sonra, ilk layout/paint'ten ÖNCE. Böylece Rancher'ın virtual list'i satır yüksekliğini tek
+  // seferde nihai haliyle ölçer. (Önceden rAF'te işleniyordu: satır önce ham ölçülüp sonra büyüyordu,
+  // virtual list padding'i yeniden hesaplamadığı için flicker ve boş ekran oluşuyordu.)
+  // Scroll konumuna hiç dokunmuyoruz; Follow tamamen Rancher'da.
   const pending = new Set();
-  let scheduled = false;
-  function schedule() {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(flush);
+  let uiScheduled = false;
+  function scheduleUi() {
+    if (uiScheduled) return;
+    uiScheduled = true;
+    setTimeout(() => { uiScheduled = false; if (ready) ensureUi(); }, 250);
   }
-  function scrollerOf(el) {
-    let n = el.parentElement;
-    while (n && n !== document.body) {
-      if (n.scrollHeight > n.clientHeight + 1) {
-        const oy = getComputedStyle(n).overflowY;
-        if (oy === 'auto' || oy === 'scroll') return n;
-      }
-      if (n.classList.contains('logs-container')) return n;
-      n = n.parentElement;
-    }
-    return null;
-  }
-  const atBottom = sc => sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
-
-  function flush() {
-    scheduled = false;
-    if (!ready) return;
-    ensureUi();
-    if (!settings.enabled) { pending.clear(); return; }
-    const els = [...pending].filter(el => el.isConnected && el.matches(MSG_SELECTOR) && !isOurs(el));
-    pending.clear();
-    if (!els.length) return;
-    const scrollers = new Map();
-    for (const el of els) {
-      const sc = scrollerOf(el);
-      if (sc && !scrollers.has(sc)) scrollers.set(sc, atBottom(sc));
-    }
-    for (const el of els) {
+  function processPending() {
+    if (!ready || !settings.enabled) { if (ready) pending.clear(); return; }
+    for (const el of pending) {
+      if (!el.isConnected || !el.matches(MSG_SELECTOR)) continue;
       try { processMsg(el); } catch (e) { console.warn('[rancher-log-beautifier]', e); }
     }
-    // Follow modundaysa (en alttaysa) yükseklik değişince yine en alta yapış
-    const stick = [...scrollers].filter(([, b]) => b).map(([sc]) => sc);
-    if (stick.length) {
-      const toBottom = () => stick.forEach(sc => { sc.scrollTop = sc.scrollHeight; });
-      toBottom();
-      requestAnimationFrame(() => { toBottom(); requestAnimationFrame(toBottom); });
-    }
+    pending.clear();
   }
-
   function queueAll() {
     for (const el of document.querySelectorAll(MSG_SELECTOR)) pending.add(el);
-    schedule();
+    processPending();
+    scheduleUi();
   }
 
   const logsContainers = document.getElementsByClassName('logs-container');
@@ -454,19 +480,20 @@
     for (const r of records) {
       const t = r.target;
       if (t.nodeType !== 1) continue;
-      if (t.classList.contains('msg')) { pending.add(t); touched = true; continue; }
+      if (t.classList.contains('msg')) { pending.add(t); continue; }
       if (t.closest('.rlb-root, .rlb-toolbar')) continue;
       for (const n of r.addedNodes) {
-        if (n.nodeType !== 1) continue;
-        if (n.classList.contains('msg')) pending.add(n);
-        else for (const m of n.querySelectorAll('.line > .msg')) pending.add(m);
+        if (n.nodeType !== 1 || n.classList.contains('rlb-root')) continue;
         touched = true;
+        if (n.classList.contains('msg')) pending.add(n);
+        else if (n.firstElementChild) for (const m of n.getElementsByClassName('msg')) pending.add(m);
       }
-      if (r.removedNodes.length) touched = true;
     }
-    if (touched) schedule();
+    if (pending.size) processPending();
+    if (touched) scheduleUi();
   });
 
+  let lastTheme = 0;
   // ---------- toolbar ----------
   function updateHtmlAttrs() {
     html.toggleAttribute('data-rlb-on', !!settings.enabled);
@@ -501,6 +528,7 @@
     }
     const unhide = h('button', 'rlb-btn rlb-unhide', '');
     unhide.dataset.rlbAction = 'unhide';
+    bar.title = 'Alan üzerinde Alt+Tık: alanı gizle · ⌘/Ctrl+Tık: değere göre filtrele';
     bar.append(pretty, fields, sel, unhide);
     return bar;
   }
@@ -524,8 +552,11 @@
     return null;
   }
   function ensureUi() {
+    const now = Date.now();
+    const doTheme = now - lastTheme > 2000;
+    if (doTheme) lastTheme = now;
     for (const c of logsContainers) {
-      detectTheme(c);
+      if (doTheme) detectTheme(c);
       const win = windowOf(c);
       let bar = (win || c).querySelector('.rlb-toolbar');
       if (!bar) {
@@ -546,7 +577,7 @@
   function save(patch) {
     settings = { ...settings, ...patch };
     updateHtmlAttrs();
-    try { chrome.storage.local.set({ rlbSettings: settings }); } catch { /* extension context gone */ }
+    document.dispatchEvent(new CustomEvent('rlb:save', { detail: JSON.stringify(settings) }));
     for (const b of document.querySelectorAll('.rlb-toolbar')) syncToolbar(b);
   }
   function copyText(text) {
@@ -575,13 +606,14 @@
         save({ hiddenKeys: [...new Set([...settings.hiddenKeys, field.dataset.key])] });
         rerenderAll();
       } else {
-        setRancherSearch(field, field.querySelector('.rlb-v').textContent);
+        setRancherSearch(field, field.lastChild.nodeValue);
       }
       return;
     }
     if (!act || act.tagName === 'SELECT') return;
     const a = act.dataset.rlbAction;
-    const msgEl = act.closest('.msg');
+    const rootEl = act.closest('.rlb-root');
+    const msgEl = rootEl && rootEl.parentElement ? rootEl.parentElement.querySelector(':scope > .msg') : null;
     ev.stopPropagation();
     if (a === 'toggle-enabled') {
       save({ enabled: !settings.enabled });
@@ -591,12 +623,13 @@
     } else if (a === 'unhide') {
       save({ hiddenKeys: [] });
       rerenderAll();
-    } else if ((a === 'toggle-json' || a === 'toggle-stack') && msgEl && msgEl.__rlbText != null) {
-      const k = (a === 'toggle-stack' ? 'st:' : '') + msgEl.__rlbText;
+    } else if ((a === 'toggle-json' || a === 'toggle-stack') && msgEl && rootEl.__rlbText != null) {
+      const k = (a === 'toggle-stack' ? 'st:' : '') + rootEl.__rlbText;
       if (expanded.has(k)) expanded.delete(k); else boundedAdd(expanded, k);
+      renderCache.clear();
       processMsg(msgEl, true);
     } else if (a === 'copy-json' && msgEl) {
-      const p = parseLine(msgEl.__rlbText || '');
+      const p = parseLine(rootEl.__rlbText || '');
       if (p && p.obj) copyText(prettyJsonText(p.obj)).then(() => { act.textContent = 'Kopyalandı ✓'; setTimeout(() => { act.textContent = 'Kopyala'; }, 1200); });
     }
   }, true);
@@ -607,25 +640,33 @@
   }, true);
 
   // ---------- başlat ----------
-  function start(stored) {
-    settings = { ...DEFAULTS, ...(stored || {}) };
+  // bridge.js (izole dünya) chrome.storage'ı okur ve 'rlb:settings' olayıyla JSON string olarak gönderir.
+  function applySettings(json) {
+    let next;
+    try { next = { ...DEFAULTS, ...JSON.parse(json || '{}') }; } catch { next = { ...DEFAULTS }; }
+    const prev = settings;
+    settings = next;
+    updateHtmlAttrs();
+    for (const b of document.querySelectorAll('.rlb-toolbar')) syncToolbar(b);
+    if (!ready) { start(); return; }
+    if (prev.enabled !== settings.enabled) { if (settings.enabled) queueAll(); else restoreAll(); }
+    else if (String(prev.hiddenKeys) !== String(settings.hiddenKeys)) rerenderAll();
+  }
+  function start() {
     ready = true;
     updateHtmlAttrs();
-    mo.observe(document.body, { childList: true, subtree: true });
+    onMsgWritten = el => {
+      if (!settings.enabled) return;
+      const line = el.parentElement;
+      if (!line || !line.classList.contains('line') || !logsContainers.length || !el.closest('.logs-container')) return;
+      try { processMsg(el); } catch (e) { console.warn('[rancher-log-beautifier]', e); }
+    };
+    mo.observe(document.documentElement, { childList: true, subtree: true });
     queueAll();
   }
-  try {
-    chrome.storage.local.get('rlbSettings', r => start(r && r.rlbSettings));
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes.rlbSettings) return;
-      const prev = settings;
-      settings = { ...DEFAULTS, ...changes.rlbSettings.newValue };
-      updateHtmlAttrs();
-      for (const b of document.querySelectorAll('.rlb-toolbar')) syncToolbar(b);
-      if (prev.enabled !== settings.enabled) { if (settings.enabled) queueAll(); else restoreAll(); }
-      else if (String(prev.hiddenKeys) !== String(settings.hiddenKeys)) rerenderAll();
-    });
-  } catch {
-    start(null);
-  }
+  document.addEventListener('rlb:settings', e => applySettings(typeof e.detail === 'string' ? e.detail : null));
+  const preset = html.getAttribute('data-rlb-settings');
+  if (preset != null) applySettings(preset);
+  // bridge yüklenemezse (ör. test sayfası) varsayılanlarla başla
+  setTimeout(() => { if (!ready) applySettings(null); }, 1500);
 })();

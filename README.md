@@ -9,6 +9,8 @@ collapsible stack traces and a pretty-printed JSON inspector.
 It works **inside Rancher's own log pane**, so Follow, Clear, Download, Filter and the container picker keep
 working as before.
 
+![Error log with stack trace in the beautified log pane](docs/screenshot-error.png)
+
 ---
 
 ## Features
@@ -20,6 +22,8 @@ working as before.
   - 64-bit integer IDs are shown exactly as they appear in the log. No floating-point rounding.
 - **Stack traces.** `stack_trace` fields are shown in their own block. Frames from your own code stand out, framework frames (Spring, JDK, Kafka, Netty…) are dimmed, and long traces collapse to the first 8 lines.
 - **JSON inspector.** Click **▸** on any line to open the full, syntax-highlighted JSON, with a **Copy** button.
+
+  ![Expanded JSON inspector](docs/screenshot-json.png)
 - **logfmt support.** Lines like `level=info msg="..." key=value` get the same structured treatment.
 - **Plain-text logs.** Level keywords are colored, `at …` frames are dimmed, and `Caused by:` / exception lines are highlighted. ANSI colors are preserved.
 - **Search highlighting.** Terms typed into Rancher's Filter box are highlighted in the beautified view too.
@@ -68,25 +72,38 @@ Then click **Reload** on the extension card in `chrome://extensions`.
 
 - Rancher Dashboard **v2.6 and later**, including the Vue 3 based v2.10+ UI
 - Chrome / Chromium **114+**
+- Works with Rancher's virtual-scrolling log list under heavy log volume: no flicker or blank pane while following or scrolling fast
 
 ## How it works
 
-Rancher renders each log line as `.logs-container .line > span.time + span.msg` inside a virtual list.
-The content script watches the pane with a `MutationObserver`, parses each line's text (JSON → logfmt → plain text)
-and replaces only the contents of the `.msg` span with its own DOM, built with `textContent` and never from
-untrusted HTML. When Rancher re-renders a line, the observer picks it up again. Parse results are cached, so
-streaming stays smooth.
+Rancher renders each log line as `.logs-container .line > span.time + span.msg` inside a virtual list
+(`vue3-virtual-scroll-list`). That list rebuilds row elements whenever the visible range shifts and measures
+each row's height **synchronously** at that moment. Formatting rows afterwards (for example from a
+`MutationObserver`) would leave the list with stale heights, which causes flicker and blank areas.
 
-The only permission it requests is `storage`, which it uses to remember toolbar settings. The extension makes no
-network requests, and no log data leaves the page.
+To avoid that:
+
+- `content.js` runs in the page's main world at `document_start` and wraps the `innerHTML` setter. When Rancher
+  writes a log line into a `.msg` element, the line is formatted **in the same synchronous step**, so the virtual
+  list always measures the final height. A `MutationObserver` is kept as a fallback.
+- The formatted view is a **sibling** of `.msg`. The original element is hidden with CSS but never modified, so
+  when Vue rewrites it the row height doesn't change.
+- All formatted output is built with `textContent` and never from untrusted HTML. Parse results and rendered rows are
+  cached, so recreating rows while streaming is cheap.
+- `bridge.js` runs in the isolated extension world and stores the toolbar settings in `chrome.storage`.
+
+The only permission the extension requests is `storage`. It makes no network requests, and no log data leaves the
+page.
 
 ## Project structure
 
 ```
 ├── manifest.json            # Manifest V3
-├── content.js               # Line detection, parsing and rendering
+├── content.js               # Line detection, parsing and rendering (page world)
+├── bridge.js                # Settings bridge to chrome.storage (isolated world)
 ├── content.css              # Styles (dark and light themes)
 ├── icons/                   # Extension icons
+├── docs/                    # Screenshots
 └── test/dashboard/index.html  # Mock of Rancher's log pane for local testing
 ```
 

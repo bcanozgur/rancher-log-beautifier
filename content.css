@@ -13,26 +13,27 @@ html[data-rlb-theme="light"] {
 }
 
 /* ---- satır (Rancher .line) ---- */
-.logs-container .line:has(> .msg > .rlb-root) {
+.logs-container .line[data-rlb] {
   border-bottom: 1px solid var(--rlb-sep);
   border-left: 3px solid transparent;
   padding: 3px 0 3px 4px;
   align-items: baseline;
 }
-.logs-container .line > .msg:has(> .rlb-root) { flex: 1 1 auto; min-width: 0; }
-.logs-container .line:has(> .msg > .rlb-root[data-lv="error"]),
-.logs-container .line:has(> .msg > .rlb-root[data-lv="fatal"]) {
+.logs-container .line[data-rlb] > .msg { display: none !important; }
+.logs-container .line[data-rlb] > .rlb-root { flex: 1 1 auto; min-width: 0; }
+.logs-container .line[data-rlb-lv="error"],
+.logs-container .line[data-rlb-lv="fatal"] {
   border-left-color: var(--rlb-error);
   background: color-mix(in srgb, var(--rlb-error) 9%, transparent);
 }
-.logs-container .line:has(> .msg > .rlb-root[data-lv="warn"]) {
+.logs-container .line[data-rlb-lv="warn"] {
   border-left-color: var(--rlb-warn);
   background: color-mix(in srgb, var(--rlb-warn) 6%, transparent);
 }
-.logs-container .line:has(> .msg > .rlb-root[data-lv="info"]) { border-left-color: color-mix(in srgb, var(--rlb-info) 45%, transparent); }
-.logs-container .line:has(> .msg > .rlb-root[data-lv="debug"]) { border-left-color: color-mix(in srgb, var(--rlb-debug) 40%, transparent); }
+.logs-container .line[data-rlb-lv="info"] { border-left-color: color-mix(in srgb, var(--rlb-info) 45%, transparent); }
+.logs-container .line[data-rlb-lv="debug"] { border-left-color: color-mix(in srgb, var(--rlb-debug) 40%, transparent); }
 /* JSON satırında kendi (ms hassasiyetli) saatimizi gösteriyoruz; Rancher'ınkini gizle */
-.logs-container.show-times .line:has(> .msg > .rlb-root.rlb-has-time) > .time { display: none !important; }
+.logs-container.show-times .line[data-rlb-time] > .time { display: none !important; }
 .logs-container:not(.show-times) .rlb-time { display: none; }
 
 /* ---- yapılandırılmış (JSON / logfmt) ---- */
@@ -79,13 +80,12 @@ html[data-rlb-theme="light"] {
 html[data-rlb-nofields] .rlb-fields { display: none; }
 .rlb-field { white-space: nowrap; max-width: 100%; overflow-wrap: anywhere; }
 .logs-container.wrap-lines .rlb-field { white-space: normal; }
-.rlb-k { color: var(--rlb-key); }
-.rlb-eq { color: var(--rlb-dim); opacity: .6; }
-.rlb-v.rlb-str, .rlb-j-str { color: var(--rlb-str); }
-.rlb-v.rlb-num, .rlb-j-num { color: var(--rlb-num); }
-.rlb-v.rlb-bool, .rlb-j-bool { color: var(--rlb-bool); }
-.rlb-v.rlb-null, .rlb-j-null { color: var(--rlb-null); font-style: italic; }
-.rlb-v.rlb-obj { color: var(--rlb-dim); }
+.rlb-k { color: var(--rlb-key); font-style: normal; }
+.rlb-field.rlb-str, .rlb-j-str { color: var(--rlb-str); }
+.rlb-field.rlb-num, .rlb-j-num { color: var(--rlb-num); }
+.rlb-field.rlb-bool, .rlb-j-bool { color: var(--rlb-bool); }
+.rlb-field.rlb-null, .rlb-j-null { color: var(--rlb-null); font-style: italic; }
+.rlb-field.rlb-obj { color: var(--rlb-dim); }
 .rlb-j-k { color: var(--rlb-logger); }
 .rlb-j-p { color: var(--rlb-dim); }
 
@@ -109,16 +109,18 @@ html[data-rlb-nofields] .rlb-fields { display: none; }
 .rlb-hl { background: var(--rlb-hl-bg); color: var(--rlb-hl-fg) !important; border-radius: 2px; }
 
 /* ---- düz metin satırları ---- */
-.rlb-root.rlb-plain { display: inline; white-space: inherit; }
+.rlb-root.rlb-plain { display: block; white-space: pre; }
+.logs-container.wrap-lines .rlb-root.rlb-plain { white-space: pre-wrap; }
+.rlb-root.rlb-plain .highlight { color: var(--logs-highlight); background-color: var(--logs-highlight-bg); }
 .rlb-lvl-token { color: var(--rlb-c); font-weight: 700; }
-.logs-container .line:has(> .msg > .rlb-root.rlb-frame) { opacity: .6; border-bottom-color: transparent; padding-top: 0; padding-bottom: 0; }
+.logs-container .line[data-rlb="frame"] { opacity: .6; border-bottom-color: transparent; padding-top: 0; padding-bottom: 0; }
 .rlb-root.rlb-exc { color: var(--rlb-error); font-weight: 600; }
 
 /* ---- seviye odaklama: eşiğin altındakiler soluk ve tek satır ---- */
-html[data-rlb-min="debug"] .line:has(> .msg > .rlb-root[data-lv="trace"]),
-html[data-rlb-min="info"] .line:has(> .msg > .rlb-root:is([data-lv="trace"], [data-lv="debug"])),
-html[data-rlb-min="warn"] .line:has(> .msg > .rlb-root:is([data-lv="trace"], [data-lv="debug"], [data-lv="info"])),
-html[data-rlb-min="error"] .line:has(> .msg > .rlb-root:is([data-lv="trace"], [data-lv="debug"], [data-lv="info"], [data-lv="warn"])) {
+html[data-rlb-min="debug"] .line[data-rlb-lv="trace"],
+html[data-rlb-min="info"] .line:is([data-rlb-lv="trace"], [data-rlb-lv="debug"]),
+html[data-rlb-min="warn"] .line:is([data-rlb-lv="trace"], [data-rlb-lv="debug"], [data-rlb-lv="info"]),
+html[data-rlb-min="error"] .line:is([data-rlb-lv="trace"], [data-rlb-lv="debug"], [data-rlb-lv="info"], [data-rlb-lv="warn"]) {
   opacity: .32; padding-top: 0; padding-bottom: 0;
 }
 html[data-rlb-min="debug"] .rlb-root[data-lv="trace"] :is(.rlb-fields, .rlb-stack),

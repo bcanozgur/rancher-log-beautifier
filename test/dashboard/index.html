@@ -10,7 +10,8 @@
   .wm-button-bar { display:flex; align-items:center; gap:5px; padding:6px; background:#141419; border-top:1px solid #333; }
   .wm-seperator { flex:1; }
   .btn { height:30px; border:0; border-radius:4px; background:#3d98d3; color:#fff; padding:0 12px; }
-  .logs-container { flex:1; overflow:auto; padding:5px; background:var(--logs-bg); font-family:Menlo,Consolas,monospace; color:var(--logs-text); font-size:12px; }
+  .body { flex:1; min-height:0; }
+  .logs-container { height:100%; box-sizing:border-box; overflow:auto; padding:5px; background:var(--logs-bg); font-family:Menlo,Consolas,monospace; color:var(--logs-text); font-size:12px; }
   .virtual-list { overflow-y:auto; height:100%; }
   .line { font-family:Menlo,Consolas,monospace; color:var(--logs-text); display:flex; }
   .time { white-space:nowrap; display:none; width:0; padding-right:15px; user-select:none; }
